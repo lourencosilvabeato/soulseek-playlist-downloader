@@ -1,0 +1,8 @@
+{
+  "slskd_url": "http://localhost:5030",
+  "slskd_user": "slskd",
+  "slskd_pass": "your-slskd-web-password",
+  "output_base": "",
+  "exports_dir": "",
+  "staging_dir": ""
+}

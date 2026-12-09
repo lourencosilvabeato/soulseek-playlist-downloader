@@ -1,0 +1,8 @@
+# Whitelist: this folder also holds downloaded music, playlist folders,
+# CSV exports, logs and slskd's working folders. Only the tool is tracked.
+*
+!.gitignore
+!download_playlists.py
+!config.example.json
+!README.md
+!CLAUDE.md
