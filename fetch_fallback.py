@@ -12,7 +12,7 @@ These are lower quality than a Soulseek lossless/320 file: every file saved here
 in _fallback_log.json and should be replaced when a better copy turns up.
 
 Usage:  py fetch_fallback.py            (all playlists)
-        py fetch_fallback.py schranz    (playlists whose name contains "schranz")
+        py fetch_fallback.py techno     (playlists whose name contains "techno")
 """
 import csv, json, shutil, sys, tempfile, time
 from pathlib import Path

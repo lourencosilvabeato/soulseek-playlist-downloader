@@ -5,7 +5,6 @@
 !download_playlists.py
 !config.example.json
 !README.md
-!CLAUDE.md
 !fetch_fallback.py
 
 !requirements.txt
