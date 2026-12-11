@@ -6,3 +6,8 @@
 !config.example.json
 !README.md
 !CLAUDE.md
+!fetch_fallback.py
+
+!requirements.txt
+!tools/
+!tools/*.py

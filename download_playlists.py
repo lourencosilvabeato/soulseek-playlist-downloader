@@ -56,6 +56,7 @@ LOSSLESS_EXTS = {".flac", ".wav", ".aiff", ".ape", ".wv", ".alac"}
 LOSSY_EXTS    = {".mp3", ".ogg", ".opus", ".m4a", ".aac"}
 ALL_AUDIO     = LOSSLESS_EXTS | LOSSY_EXTS
 MIN_BITRATE   = 128
+GOOD_BITRATE  = 256   # anything below this is a last resort
 
 # ---------------------------------------------------------------------------
 # HTTP session
@@ -70,6 +71,93 @@ def authenticate():
                json={"username": SLSKD_USER, "password": SLSKD_PASS}, timeout=10)
     r.raise_for_status()
     S.headers["Authorization"] = f"Bearer {r.json()['token']}"
+
+# slskd occasionally crashes (seen: unhandled ObjectDisposedException in EnqueueAsync).
+# Before each track we make sure it is up, logged in to Soulseek, and our token is valid;
+# if it is down we relaunch it ourselves instead of marking every remaining track NOT FOUND.
+# Optional (config.json): where slskd.exe and its config live, so the script can restart it.
+SLSKD_EXE    = Path(_cfg["slskd_exe"]) if _cfg.get("slskd_exe") else None
+SLSKD_CONFIG = Path(_cfg["slskd_config"]) if _cfg.get("slskd_config") else None
+
+def _slskd_state():
+    """'down', 'unauth', 'offline' (no Soulseek login) or 'ok'."""
+    try:
+        r = S.get(f"{SLSKD_URL}/api/v0/server", timeout=10)
+    except requests.RequestException:
+        return "down"
+    if r.status_code == 401:
+        return "unauth"
+    if r.status_code != 200:
+        return "down"
+    st = r.json()
+    return "ok" if (st.get("isLoggedIn") or "LoggedIn" in str(st.get("state", ""))) else "offline"
+
+def _launch_slskd():
+    if not SLSKD_EXE or not SLSKD_EXE.exists():
+        print(f"           !! slskd is down; set slskd_exe in config.json to let the script restart it")
+        return
+    import subprocess
+    # Launch through "cmd /c start" so slskd is not our child process: stopping or killing
+    # this script (or the terminal that runs it) must not take slskd down with it.
+    # slskd writes its own log under %LOCALAPPDATA%\slskd\logs.
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | 0x01000000   # CREATE_BREAKAWAY_FROM_JOB
+    cmd = f'cmd /c start "slskd" /min /d "{SLSKD_EXE.parent.parent}" "{SLSKD_EXE}"'
+    if SLSKD_CONFIG:
+        cmd += f' --config "{SLSKD_CONFIG}"'
+    try:
+        subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+    except OSError:
+        subprocess.Popen(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), close_fds=True)
+    print(f"           !! slskd was down - relaunched it")
+
+def _kill_slskd():
+    import subprocess
+    subprocess.run(["taskkill", "/IM", "slskd.exe", "/F"], capture_output=True)
+    print(f"           !! killed slskd (stuck offline)")
+    time.sleep(5)
+
+def ensure_slskd(max_wait=1200):
+    t0, launched, reconnect_tried, killed = time.time(), False, False, False
+    announced = False
+    while True:
+        state = _slskd_state()
+        if state == "ok":
+            if announced:
+                print(f"           .. slskd back online after {int(time.time() - t0)}s")
+            return True
+        if not announced:
+            print(f"           .. slskd not ready ({state}), waiting")
+            announced = True
+        if state == "unauth":
+            try:
+                authenticate()
+                continue
+            except Exception:
+                pass
+        waited = time.time() - t0
+        if state == "down" and not launched and waited >= 30:
+            _launch_slskd()
+            launched = True
+        # Soulseek server connection lost: slskd normally reconnects by itself; if it
+        # hangs (seen stuck in "Disconnecting"), ask it to connect, then restart it.
+        if state == "offline" and not reconnect_tried and waited >= 90:
+            try:
+                S.put(f"{SLSKD_URL}/api/v0/server", timeout=15)
+                print(f"           .. asked slskd to reconnect to Soulseek")
+            except requests.RequestException:
+                pass
+            reconnect_tried = True
+        if state == "offline" and not killed and waited >= 240:
+            _kill_slskd()
+            killed = True
+            launched = False
+            t_kill = time.time()
+            t0 = t_kill - 30    # so the 'down' branch relaunches immediately
+            continue
+        if waited > max_wait:
+            print(f"           !! slskd still not ready after {max_wait}s (state: {state})")
+            return False
+        time.sleep(10)
 
 # ---------------------------------------------------------------------------
 # Search
@@ -95,8 +183,30 @@ def search_tracks(query, response_limit=25):
         if "Completed" in st.get("state", "") or st.get("responseCount", 0) >= response_limit:
             break
 
-    resp = S.get(f"{SLSKD_URL}/api/v0/searches/{actual_id}/responses", timeout=15)
-    responses = resp.json() if resp.ok else []
+    # slskd only returns a search's responses once it has completed (while it is still
+    # running /responses is empty), and deleting a search it is still finalizing causes DB
+    # errors that destabilise it. So: stop it, wait until it is Completed, read, then delete.
+    try:
+        st = S.get(f"{SLSKD_URL}/api/v0/searches/{actual_id}", timeout=10).json()
+        if "Completed" not in st.get("state", ""):
+            S.put(f"{SLSKD_URL}/api/v0/searches/{actual_id}", timeout=10)
+            for _ in range(15):
+                time.sleep(1)
+                st = S.get(f"{SLSKD_URL}/api/v0/searches/{actual_id}", timeout=10).json()
+                if "Completed" in st.get("state", ""):
+                    break
+        time.sleep(1)
+    except requests.ConnectionError:
+        raise
+    except Exception:
+        pass
+    responses = []
+    for _ in range(3):
+        resp = S.get(f"{SLSKD_URL}/api/v0/searches/{actual_id}/responses", timeout=15)
+        responses = resp.json() if resp.ok else []
+        if responses or not st.get("responseCount"):
+            break
+        time.sleep(2)   # responses are counted but not persisted yet
     try:
         S.delete(f"{SLSKD_URL}/api/v0/searches/{actual_id}", timeout=5)
     except Exception:
@@ -138,7 +248,7 @@ def quality_label(ext, bitrate):
 import unicodedata
 
 _CHAR_MAP = str.maketrans({"ø": "o", "Ø": "o", "æ": "ae", "ß": "ss", "đ": "d", "ł": "l", "&": " and "})
-_VERSION_WORDS = {"remix", "edit", "bootleg", "vip", "rework", "remaster", "live", "mashup", "flip", "cover", "instrumental", "acapella", "extended", "radio"}
+_VERSION_WORDS = {"remix", "edit", "bootleg", "vip", "rework", "remaster", "live", "mashup", "flip", "cover", "instrumental", "acapella", "extended", "radio", "mixed", "rmx"}
 _STRIP_PHRASES = [r"original mix", r"extended mix", r"radio edit", r"radio mix", r"short mix", r"club mix",
                   r"original version", r"remastered?( \d{4})?"]
 _FEAT_RE = re.compile(r"[\(\[]?\s*\b(feat|ft|featuring)\b\.?[^\)\]]*[\)\]]?", re.I)
@@ -161,13 +271,25 @@ def matches_track(remote_path, artists, title):
     base  = set(norm(Path(remote_path.replace("\\", "/")).stem).split())
     full  = set(norm(remote_path).split())
     toks  = title_tokens(title)
-    if not toks or not all(w in base for w in toks):
+    base_s = norm(Path(remote_path.replace("\\", "/")).stem).replace(" ", "")
+    full_s = norm(remote_path).replace(" ", "")
+    spaced = lambda ws: sum(len(w) == 1 for w in ws) >= 3   # "t e s t p r e s s" style names
+    if not toks or not (all(w in base for w in toks) or (spaced(toks) and "".join(toks) in base_s)):
         return False
     for a in artists:
         aw = norm(a).split()
-        if aw and all(w in full for w in aw):
+        if aw and (all(w in full for w in aw) or (spaced(aw) and "".join(aw) in full_s)):
+            # Short titles ("Sounds") also match unrelated tracks ("01 - Sounds of Moog") when the
+            # artist is only in the folder name, so then the file name must not add other words.
+            if len(toks) <= 2 and not all(w in base for w in aw):
+                extra = {w for w in base - set(toks) - set(aw) - _NOISE_WORDS if not w.isdigit()}
+                if extra:
+                    continue
             return True
     return False
+
+_NOISE_WORDS = {"original", "mix", "extended", "short", "radio", "club", "edit", "version", "remaster",
+                "remastered", "feat", "ft", "the", "a", "and", "track", "dub", "bonus", "master"}
 
 def pick_candidates(responses, artists, title, duration_ms, limit=4):
     """Return up to `limit` matching files, best first."""
@@ -189,16 +311,26 @@ def pick_candidates(responses, artists, title, duration_ms, limit=4):
             if q < 0 or not matches_track(fname, artists, title):
                 continue
             length = f.get("length") or 0
-            if length and want_s and length < 0.5 * want_s:
+            if length and want_s and length < 0.7 * want_s:
                 continue  # clip / preview
+            if length and want_s and length > 2.5 * want_s:
+                continue  # DJ mix / full album / different track
+            if not length and want_s and size:
+                lossless_f = Path(fname).suffix.lower() in LOSSLESS_EXTS
+                if size > want_s * (1_200_000 if lossless_f else 60_000):
+                    continue  # far too big for this track's length, even at 24-bit/192 kHz or 320 kbps
             dur_ok   = 1 if (length and want_s and abs(length - want_s) <= 8) else 0
             extra_v  = (set(norm(Path(fname.replace("\\", "/")).stem).split()) & _VERSION_WORDS) - t_words
             clean    = 0 if extra_v else 1
+            if extra_v and length and want_s and abs(length - want_s) > 20:
+                continue  # a remix/mashup/edit of the track, not the version in the playlist
             lossless = 1 if Path(fname).suffix.lower() in LOSSLESS_EXTS else 0
+            good     = 1 if (lossless or int(bitrate or 0) >= GOOD_BITRATE) else 0
             queue    = int(resp.get("queueLength") or 0)
             speed    = int(resp.get("uploadSpeed") or 0)
-            # right version first, then: free slot > lossless > short queue > bitrate/size > speed
-            cands.append(((dur_ok, clean, free, lossless, -min(queue, 50), q, speed), {
+            # right version first, then: 256+ quality > free slot > lossless > short queue > bitrate/size > speed
+            # (files between MIN_BITRATE and GOOD_BITRATE are only used when no 256+ copy exists)
+            cands.append(((dur_ok, clean, good, free, lossless, -min(queue, 50), q, speed), {
                 "username": username, "filename": fname, "size": size,
                 "bitrate": bitrate, "ext": Path(fname).suffix.lower(),
             }))
@@ -271,9 +403,13 @@ def _scan_for_file(remote_filename):
         time.sleep(2)
     return None
 
-def wait_for_download(username, remote_filename, transfer_id=None):
-    """Poll until transfer succeeds, fails, or times out. Returns local path or None."""
+SLOW_ABORT_AFTER = 12 * 60   # give up on a source projected to take longer than this...
+
+def wait_for_download(username, remote_filename, transfer_id=None, can_skip_slow=False):
+    """Poll until transfer succeeds, fails, or times out. Returns local path or None.
+    can_skip_slow: another source is available, so abandon this one if it is very slow."""
     start         = time.time()
+    first_byte_t  = None
     deadline      = start + DOWNLOAD_TIMEOUT
     last_bytes    = 0
     last_progress = start
@@ -304,6 +440,14 @@ def wait_for_download(username, remote_filename, transfer_id=None):
         now         = time.time()
         if transferred > last_bytes:
             last_bytes, last_progress = transferred, now
+        if transferred > 0 and first_byte_t is None:
+            first_byte_t = now
+        # ...but only when another source is waiting, and once we've measured for 60 s
+        if can_skip_slow and first_byte_t and now - first_byte_t > 60 and transferred < total:
+            rate = transferred / max(now - first_byte_t, 1)
+            if (now - first_byte_t) + (total - transferred) / max(rate, 1) > SLOW_ABORT_AFTER:
+                print(f"\r           -> too slow ({rate/1024:.0f} KB/s), trying next source" + " " * 20)
+                break
         if transferred == 0 and now - start > QUEUE_TIMEOUT:
             print(f"\r           -> still '{state}' after {QUEUE_TIMEOUT}s, giving up" + " " * 20)
             break
@@ -412,6 +556,22 @@ def write_report(playlist_name, dest_dir, present, missing, quality_counts, dura
 # ---------------------------------------------------------------------------
 # Playlist processing
 # ---------------------------------------------------------------------------
+# Recently missed tracks are remembered so a restart doesn't re-search them right away.
+# Set RETRY_MISSES_AFTER = 0 (or delete .recent_misses.json) to retry everything.
+MISSES_FILE        = Path(__file__).with_name(".recent_misses.json")
+RETRY_MISSES_AFTER = 6 * 3600
+try:
+    _MISSES = json.loads(MISSES_FILE.read_text(encoding="utf-8"))
+except Exception:
+    _MISSES = {}
+
+def _record_miss(key):
+    _MISSES[key] = time.time()
+    try:
+        MISSES_FILE.write_text(json.dumps(_MISSES, ensure_ascii=False, indent=0), encoding="utf-8")
+    except Exception:
+        pass
+
 def process_playlist(csv_path):
     t0            = time.time()
     playlist_name = csv_path.stem
@@ -442,6 +602,29 @@ def process_playlist(csv_path):
             quality_counts[quality_label(existing.suffix, 0)] += 1
             continue
 
+        # Same track already downloaded for another playlist: copy it instead of re-downloading
+        copied = False
+        for other in OUTPUT_BASE.iterdir():
+            if other.is_dir() and other != dest_dir and not other.name.startswith((".", "_")) \
+                    and other.name != EXPORTS_DIR.name:
+                src = find_downloaded_file(other, first_art, title)
+                if src and src.suffix.lower() in ALL_AUDIO:
+                    shutil.copy2(src, dest_dir / src.name)
+                    quality_counts[quality_label(src.suffix, 0)] += 1
+                    print(f"  [{i:>3}/{len(tracks)}] COPIED  {first_art} — {title}  (from {other.name})")
+                    copied = True
+                    break
+        if copied:
+            continue
+
+        # Skip tracks that were searched and missed recently (saves ~45 min per restart)
+        miss_key = f"{playlist_name}|{first_art}|{title}"
+        track_suffix = f"|{first_art}|{title}"      # a miss in any playlist counts
+        last_miss = max([v for k, v in _MISSES.items() if k.endswith(track_suffix)], default=0)
+        if time.time() - last_miss < RETRY_MISSES_AFTER:
+            print(f"  [{i:>3}/{len(tracks)}] RECENT-MISS  {first_art} — {title}")
+            continue
+
         artists  = [a.strip() for a in artists_raw.split(";") if a.strip()]
         try:
             dur_ms = int(row.get("Duration (ms)") or 0)
@@ -462,12 +645,16 @@ def process_playlist(csv_path):
             print(f"  [{i:>3}/{len(tracks)}] STAGED  {first_art} — {title}  -> {dest_name}")
             continue
 
+        ensure_slskd()
         print(f"  [{i:>3}/{len(tracks)}] SEARCH  {query}")
         cands = []
         # Some multi-word searches return nothing on Soulseek, so fall back to broader
         # queries; matches_track() still requires both artist and title in the result.
         queries = [f"{first_art} {short_title}", f"{norm(first_art)} {short_title}", short_title]
+        main_title = " ".join(title_tokens(re.split(r" - |\(|\[", title)[0])) or short_title
+        queries += [f"{norm(first_art)} {main_title}"]
         queries += [a for a in artists] + [norm(a) for a in artists]
+        queries += [norm(a).replace(" ", "") for a in artists if sum(len(w) == 1 for w in norm(a).split()) >= 3]
         uniq = {}
         for x in queries:
             if x.strip():
@@ -475,16 +662,23 @@ def process_playlist(csv_path):
         for qi, q in enumerate(uniq.values()):
             if qi:
                 print(f"           .. retry search: {q}")
-            try:
-                limit = 100 if q in artists or q in [norm(a) for a in artists] else 25
-                cands = pick_candidates(search_tracks(q, response_limit=limit), artists, title, dur_ms)
-            except Exception as e:
-                print(f"           -> search error: {e}")
+            limit = 100 if q in artists or q in [norm(a) for a in artists] else 25
+            for attempt in range(2):
+                try:
+                    cands = pick_candidates(search_tracks(q, response_limit=limit), artists, title, dur_ms)
+                    break
+                except requests.ConnectionError as e:
+                    print(f"           -> slskd unreachable, waiting for it ({type(e).__name__})")
+                    ensure_slskd()
+                except Exception as e:
+                    print(f"           -> search error: {e}")
+                    break
             if cands:
                 break
 
         if not cands:
             print(f"           -> NOT FOUND")
+            _record_miss(miss_key)
             continue
 
         saved = False
@@ -494,7 +688,8 @@ def process_playlist(csv_path):
             print(f"           -> {fmt}{mb}  from {best['username']}  [{Path(best['filename'].replace(chr(92), '/')).name}]")
             try:
                 transfer_id = start_download(best["username"], best["filename"], best["size"])
-                local = wait_for_download(best["username"], best["filename"], transfer_id)
+                more  = best is not cands[-1]
+                local = wait_for_download(best["username"], best["filename"], transfer_id, can_skip_slow=more)
                 print()
                 if local and Path(local).exists():
                     dest_name = f"{sanitize(first_art)} - {sanitize(title)}{best['ext']}"
@@ -510,6 +705,7 @@ def process_playlist(csv_path):
                 print(f"\n           -> ERROR: {e}")
         if not saved:
             print(f"           -> DOWNLOAD FAILED")
+            _record_miss(miss_key)
 
         time.sleep(1)
 
@@ -538,6 +734,8 @@ def process_playlist(csv_path):
 # ---------------------------------------------------------------------------
 def main():
     print("Connecting to slskd...")
+    if _slskd_state() == "down":
+        ensure_slskd()      # starts slskd if it isn't running
     authenticate()
     print(f"Connected to slskd at {SLSKD_URL}\n")
 

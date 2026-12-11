@@ -13,12 +13,17 @@ The repo folder is also the working folder. Only the files marked *(git)* are tr
 ```
 Techno\
 ├── download_playlists.py     <- the script (git)
+├── fetch_fallback.py         <- last resort: SoundCloud/YouTube for what Soulseek lacks (git)
+├── tools\                    <- check, convert and tag the downloads (git)
+├── requirements.txt          <- Python packages (git)
 ├── config.example.json       <- settings template (git)
 ├── config.json               <- your settings, incl. slskd password (local only)
 ├── README.md / CLAUDE.md     <- docs (git)
 ├── Exports\                  <- put playlist CSVs here (one CSV = one playlist)
 ├── <playlist name>\          <- downloaded tracks + _report.txt (created automatically)
 ├── _master_report.txt        <- summary of the last run
+├── _fallback_log.json        <- tracks fetched by fetch_fallback.py (lower quality, replace later)
+├── .recent_misses.json       <- tracks missed recently (skipped for 6 h)
 ├── download_log.txt          <- full log (when run with logging, see below)
 ├── .staging\                 <- slskd's finished-downloads folder (temporary)
 └── .incomplete\              <- slskd's in-progress folder (temporary)
@@ -28,7 +33,8 @@ Techno\
 
 ## First-time setup
 
-1. **Python 3** with `requests`: `py -m pip install requests`
+0. **Get the repo** (it is private, so Git asks you to sign in to GitHub once): `git clone https://github.com/lourencosilvabeato/soulseek-playlist-downloader.git Techno`
+1. **Python 3** (`winget install --id Python.Python.3.12 -e`), then in this folder: `py -m pip install -r requirements.txt`. For `fetch_fallback.py` and `tools\`, also ffmpeg: `winget install Gyan.FFmpeg`.
 2. **slskd** running locally at `http://localhost:5030`, logged in to Soulseek.
    In the slskd config, set the **downloads** folder to `<this folder>\.staging` and the **incomplete** folder to `<this folder>\.incomplete`. The script looks for finished files in `.staging` and moves them into the playlist folder.
 3. **Copy `config.example.json` to `config.json`** and fill in `slskd_pass` (the slskd web UI password). Leave the folder fields empty to use this folder. Alternatively set the `SLSKD_PASS` environment variable.
@@ -78,20 +84,77 @@ It's safe to re-run as often as you like. Tracks already in the playlist folder 
 
 ## How it picks a file
 
-For each track it searches Soulseek for `"<first artist> <title>"`. If that finds nothing it retries broader searches: normalised artist + title, the title alone, then each artist alone (with more results). Then:
+For each track, in order:
 
-1. **Only accepts files that really are the track.** The file name must contain every word of the title ("Original Mix", "Extended Mix", "Radio Edit", "feat. …" etc. are ignored), and the file path must contain one of the artists' names. Accents and characters like `Ø` are normalised. Locked files and clips shorter than half the track are skipped.
-2. **Ranks the matches by:**
-   1. Length within ±8 s of the Spotify version (filters out other versions)
-   2. No extra "remix / edit / bootleg / VIP / live…" in the name unless the Spotify title has it
-   3. The uploader has a free upload slot (starts sooner)
-   4. Lossless (FLAC/WAV/AIFF…) over lossy
-   5. Shorter uploader queue
-   6. Bitrate / size (MP3 320 > 256 > 192; anything under 128 kbps is ignored)
-   7. Upload speed
-3. **Tries up to 4 different uploaders.** A source is dropped if it hasn't started sending after 90 s, stops progressing for 90 s, or runs past 15 minutes; the transfer is then cancelled in slskd.
+1. **Already in the playlist folder?** Skipped.
+2. **Already downloaded for another playlist?** Copied from there (no new download).
+3. **Matching file left in `.staging`?** Reused.
+4. **Missed in the last 6 hours (in any playlist)?** Skipped for now (`RECENT-MISS`), so restarts don't spend ~1 min re-searching every known miss. Delete `.recent_misses.json` to retry them all immediately.
+5. **Search Soulseek**, from narrow to broad, stopping at the first search that gives a usable match:
+   `"<first artist> <title>"` → normalised artist + title → title alone → normalised artist + main title (the part before ` - ` / `(`) → each artist alone (100 results). Each search runs up to 15 s, is then stopped, and its results are read only once slskd has finished it.
+
+**Which files count as a match:**
+
+- The file name contains every word of the title ("Original Mix", "Extended/Radio/Short/Club Mix", "feat. …", "remastered" are ignored), and the path contains all words of one of the artists. Accents and characters like `Ø`, `ß`, `&` are normalised; spaced-out names such as `t e s t p r e s s` also match `testpress`.
+- For short titles (1–2 words) where the artist is only in the folder name, the file name may not add other words (stops "Sounds" matching "Sounds of Moog").
+- Rejected: locked files, lossy files under 128 kbps, files shorter than 70% or longer than 2.5× the Spotify length, files far too big for the track's length, and remixes/edits/mashups/"mixed" (DJ-mix compilation) versions that are more than 20 s off the Spotify length.
+
+**How matches are ranked:**
+
+1. Length within ±8 s of the Spotify version
+2. No extra "remix / edit / bootleg / VIP / mixed…" in the name unless the Spotify title has it
+3. Quality 256 kbps or better (lossless or MP3/AAC ≥ 256). A 128–255 kbps file is only used when no 256+ copy exists
+4. The uploader has a free upload slot (starts sooner)
+5. Lossless (FLAC/WAV/AIFF…) over lossy
+6. Shorter uploader queue
+7. Bitrate / size
+8. Upload speed
+
+**Downloading:** up to 4 different uploaders are tried, one after another. A source is dropped (and its transfer cancelled in slskd) if it:
+
+- hasn't started sending after **90 s** (`QUEUE_TIMEOUT`),
+- stops progressing for **90 s** (`STALL_TIMEOUT`),
+- would take longer than **12 minutes** at its current speed while another source is still available (`SLOW_ABORT_AFTER`),
+- or runs past **15 minutes** in total (`DOWNLOAD_TIMEOUT`).
+
+If adding a download fails with a Soulseek server error (HTTP 500), it is retried twice.
+
+**If slskd itself has problems** (this happened several times on the first big run): before every track the script checks that slskd is up and logged in to Soulseek. If the Soulseek connection is lost it waits; after 90 s it asks slskd to reconnect, after 4 minutes it kills and restarts slskd; if slskd crashed, it restarts it after 30 s. Restarting needs `slskd_exe` (and `slskd_config`) in `config.json`; slskd is started as an independent process, so stopping the script never stops slskd.
 
 Files are saved as `<First Artist> - <Track Name>.<ext>`.
+
+### Last resort: `fetch_fallback.py`
+
+For tracks Soulseek doesn't have at all:
+
+```powershell
+py fetch_fallback.py            # all playlists
+py fetch_fallback.py "schranz"  # only matching playlists
+```
+
+For every track still missing it searches **SoundCloud**, then **YouTube** (via `yt-dlp`), using the same artist/title matching and a 70%–150% length check. On SoundCloud it takes the original upload if the artist enabled direct downloads; otherwise, like on YouTube, it gets the streaming version, which is **lossy, about 128–160 kbps AAC (`.m4a`)**. Every file it saves is listed in `_fallback_log.json`; replace these when a better copy turns up (delete the file and run `download_playlists.py` again). "Free download" links behind a follow/e-mail gate (Hypeddit etc.) can't be automated: grab those by hand for full quality.
+
+Needs the packages in `requirements.txt` and ffmpeg (`winget install Gyan.FFmpeg`; set `ffmpeg_dir` in `config.json` if it isn't on PATH).
+
+---
+
+## After downloading: `tools\`
+
+All of them take an optional part of a playlist name, like the main script. Run them in this order:
+
+| Command | What it does |
+|---|---|
+| `py tools\status.py` | Counts present, missing and low-quality songs per playlist |
+| `py tools\check_songs.py` | Compares the sound of every file with Spotify's preview clip and lists the ones that don't match. Takes a few seconds per song |
+| `py tools\to_aiff.py` | Converts FLAC/WAV to AIFF with identical audio. Originals go to `.originals_before_aiff\` |
+| `py tools\fill_tags.py` | Shows which files lack details or cover art; add `--apply` to fill them from the CSV |
+
+- **Why check:** a file can have the right name, length and tags and still be another song.
+- **Why AIFF:** rekordbox drops the label, cover and some artists of WAV files, and older CDJs can't play FLAC.
+
+### Another computer
+
+To **play** the music, copy the playlist folders; nothing here needs installing. Titles, covers and genres are inside the files. To **download** there too, follow the first-time setup and also copy `Exports\` and `config.json`, which are not on GitHub.
 
 ---
 
@@ -106,6 +169,9 @@ In `config.json` (local):
 | `output_base` | this folder | where playlist folders and reports are created |
 | `exports_dir` | `<output_base>\Exports` | where CSVs are read from |
 | `staging_dir` | `<output_base>\.staging` | must match slskd's downloads folder |
+| `slskd_exe` | — | path to `slskd.exe`, lets the script restart slskd if it crashes or hangs |
+| `slskd_config` | — | path to the `slskd.yml` slskd was started with |
+| `ffmpeg_dir` | — | folder with `ffmpeg.exe`, for `fetch_fallback.py` (only if not on PATH) |
 
 At the top of the script:
 
@@ -114,8 +180,11 @@ At the top of the script:
 | `SEARCH_WAIT` | `15` | seconds each search collects results |
 | `QUEUE_TIMEOUT` | `90` | give up on a source that hasn't started sending |
 | `STALL_TIMEOUT` | `90` | give up on a download that stopped progressing |
+| `SLOW_ABORT_AFTER` | `720` | skip a source projected to take longer than this (only if another source is left) |
 | `DOWNLOAD_TIMEOUT` | `900` | hard cap per download attempt |
 | `MIN_BITRATE` | `128` | lossy files below this are ignored |
+| `GOOD_BITRATE` | `256` | lossy files below this are only used when nothing better exists |
+| `RETRY_MISSES_AFTER` | `21600` | seconds before a missed track is searched again (6 h) |
 
 **Using it for another genre folder (e.g. `DJ\House`):** set `output_base` (and `staging_dir` if slskd's downloads folder stays elsewhere) in `config.json`, or copy the script and config to the new folder.
 
@@ -128,7 +197,9 @@ At the top of the script:
 | `No slskd password set` | Create `config.json` from `config.example.json` |
 | `Connection refused` / login error at start | slskd isn't running, or the user/password in `config.json` doesn't match slskd |
 | `Python was not found` | Use `py` instead of `python` |
-| Lots of `NOT FOUND` | Normal for very new or obscure releases. Retry another day (different users are online), or search by hand in slskd |
+| Lots of `NOT FOUND` | Normal for very new or obscure releases. Retry another day (different users are online), run `fetch_fallback.py`, or search by hand in slskd |
+| `RECENT-MISS` for a track you want retried now | Delete `.recent_misses.json` and re-run |
+| `slskd not ready … waiting` / `killed slskd` / `relaunched it` | slskd lost its Soulseek connection or crashed; the script recovers by itself. If it says "set slskd_exe", fill in `slskd_exe` in `config.json` or start slskd by hand |
 | `DOWNLOAD FAILED` on every source | Uploaders are offline or have long queues. Re-run later; finished tracks are skipped |
 | `enqueue error 500` | Soulseek server hiccup on peer lookup; the script retries twice automatically |
 | Strange characters in the log | Set `$env:PYTHONIOENCODING="utf-8"` before running |

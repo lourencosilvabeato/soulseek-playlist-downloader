@@ -4,5 +4,8 @@
   "slskd_pass": "your-slskd-web-password",
   "output_base": "",
   "exports_dir": "",
-  "staging_dir": ""
+  "staging_dir": "",
+  "slskd_exe": "",
+  "slskd_config": "",
+  "ffmpeg_dir": ""
 }
