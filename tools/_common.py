@@ -21,11 +21,10 @@ def need_ffmpeg():
 
 
 def playlists(name=""):
-    """CSVs in Exports whose playlist folder exists (optionally only names containing `name`)."""
-    found = [c for c in sorted(d.EXPORTS_DIR.glob("*.csv"))
-             if (d.OUTPUT_BASE / c.stem).is_dir() and name.lower() in c.stem.lower()]
+    """CSVs whose playlist folder exists (optionally only a genre, or names containing `name`)."""
+    found = [c for c in d.playlist_csvs(name) if d.playlist_dir(c).is_dir()]
     if not found:
-        sys.exit(f"No playlist folder with a matching CSV in {d.EXPORTS_DIR}")
+        sys.exit(f"No playlist folder with a matching CSV in {d.LIBRARY or d.EXPORTS_DIR}")
     return found
 
 
@@ -35,7 +34,7 @@ def tracks(name=""):
         with open(c, newline="", encoding="utf-8-sig") as fh:
             for r in csv.DictReader(fh):
                 first = r["Artist Name(s)"].split(";")[0].strip()
-                yield c.stem, r, d.find_downloaded_file(d.OUTPUT_BASE / c.stem, first, r["Track Name"].strip())
+                yield c.stem, r, d.find_downloaded_file(d.playlist_dir(c), first, r["Track Name"].strip())
 
 
 def audio_md5(path):

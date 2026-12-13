@@ -76,14 +76,12 @@ def _download(url, dest_stem, prefer_original):
 
 def main():
     log = json.loads(LOG_FILE.read_text(encoding="utf-8")) if LOG_FILE.exists() else {}
-    target = sys.argv[1].lower() if len(sys.argv) > 1 else ""
+    target = sys.argv[1] if len(sys.argv) > 1 else ""
     ydl = yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "extract_flat": "in_playlist"})
     done = {}   # (first, title) -> saved file, so a track missing in 2 playlists is fetched once
 
-    for csv_path in sorted(d.EXPORTS_DIR.glob("*.csv")):
-        if target and target not in csv_path.stem.lower():
-            continue
-        dest_dir = d.OUTPUT_BASE / csv_path.stem
+    for csv_path in d.playlist_csvs(target):
+        dest_dir = d.playlist_dir(csv_path)
         dest_dir.mkdir(exist_ok=True)
         rows = list(csv.DictReader(open(csv_path, newline="", encoding="utf-8-sig")))
         print(f"\n== {csv_path.stem}")

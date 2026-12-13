@@ -79,6 +79,18 @@ Copy `config.example.json` to `config.json` and set `slskd_pass` to the **web** 
 
 5. **Look at `my playlist\_report.txt`** to see what was found and what is missing.
 
+### Several genres (optional)
+
+To keep music in one folder per genre, outside this project, set `library` in `config.json` to the folder that holds them. Each genre folder has its own `Exports`:
+
+```
+Music\
+  House\Exports\Deep House.csv   →  House\Deep House\
+  Techno\Exports\Warehouse.csv   →  Techno\Warehouse\
+```
+
+Then `py download_playlists.py "House"` does every playlist in the House folder. `fetch_fallback.py` and the tools below accept a genre name too.
+
 A big playlist can take hours. You can stop with `Ctrl+C` and run it again later. Added songs on Spotify? Export again, replace the CSV and run it again.
 
 ## After downloading
@@ -89,7 +101,7 @@ Optional, in this order. Add part of a playlist name to do only that one.
 |---|---|
 | `py tools\status.py` | Counts present, missing and low-quality songs |
 | `py tools\check_songs.py` | Compares each song's sound with Spotify's preview and lists the ones that don't match. A song can have the right name and length and still be wrong |
-| `py tools\to_aiff.py` | Converts FLAC and WAV to AIFF with identical sound. Useful for rekordbox, which loses some details of WAV files, and older CDJs, which can't play FLAC. Originals are kept in `.originals_before_aiff\` |
+| `py tools\to_aiff.py` | Converts FLAC and WAV to AIFF with identical sound. Useful for rekordbox, which loses some details of WAV files, and older CDJs, which can't play FLAC. Originals are kept in `.originals_before_aiff\`, next to the playlist folders |
 | `py tools\fill_tags.py` | Lists songs with missing details or cover; add `--apply` to fill them in |
 
 **Next step for rekordbox users:** [djcues-techno](https://github.com/lourencosilvabeato/djcues-techno) sets hot cues and memory cues automatically.
@@ -156,6 +168,7 @@ In `config.json` (local):
 |---|---|---|
 | `slskd_url` | `http://localhost:5030` | slskd address |
 | `slskd_user` / `slskd_pass` | `slskd` / — | slskd web login (`SLSKD_PASS` env var overrides) |
+| `library` | — | folder with one subfolder per genre, each with its own `Exports` (see [Several genres](#several-genres-optional)). Replaces `output_base` and `exports_dir` for playlists |
 | `output_base` | this folder | where playlist folders and reports are created |
 | `exports_dir` | `<output_base>\Exports` | where CSVs are read from |
 | `staging_dir` | `<output_base>\.staging` | must match slskd's downloads folder |

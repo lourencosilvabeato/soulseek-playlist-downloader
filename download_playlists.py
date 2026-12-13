@@ -7,6 +7,7 @@ and writes per-playlist quality reports.
 Usage:
     py download_playlists.py                        <- all playlists
     py download_playlists.py "playlist name"        <- one playlist
+    py download_playlists.py "genre"                <- one genre folder (with "library" set)
 """
 
 import csv
@@ -42,6 +43,9 @@ SLSKD_URL   = _cfg.get("slskd_url", "http://localhost:5030")
 SLSKD_USER  = _cfg.get("slskd_user", "slskd")
 SLSKD_PASS  = os.environ.get("SLSKD_PASS") or _cfg.get("slskd_pass", "")
 
+# Optional: a folder with one subfolder per genre, each with its own Exports folder:
+#   <library>/House/Exports/Deep_House.csv  ->  <library>/House/Deep_House/
+LIBRARY      = Path(_cfg["library"]) if _cfg.get("library") else None
 OUTPUT_BASE  = Path(_cfg.get("output_base") or BASE_DIR)
 EXPORTS_DIR  = Path(_cfg.get("exports_dir") or OUTPUT_BASE / "Exports")
 STAGING_DIR  = Path(_cfg.get("staging_dir") or OUTPUT_BASE / ".staging")
@@ -57,6 +61,26 @@ LOSSY_EXTS    = {".mp3", ".ogg", ".opus", ".m4a", ".aac"}
 ALL_AUDIO     = LOSSLESS_EXTS | LOSSY_EXTS
 MIN_BITRATE   = 128
 GOOD_BITRATE  = 256   # anything below this is a last resort
+
+def playlist_csvs(name=""):
+    """Playlist CSVs whose name contains `name`; a genre folder's exact name selects all of it."""
+    name = name.lower()
+    if not LIBRARY:
+        return [c for c in sorted(EXPORTS_DIR.glob("*.csv")) if name in c.stem.lower()]
+    found = sorted(LIBRARY.glob("*/Exports/*.csv"))
+    genre = [c for c in found if c.parent.parent.name.lower() == name]
+    return genre or [c for c in found if name in c.stem.lower()]
+
+def playlist_dir(csv_path):
+    """Folder the songs of this CSV belong in."""
+    return (csv_path.parent.parent if LIBRARY else OUTPUT_BASE) / csv_path.stem
+
+def all_playlist_dirs():
+    """Every existing playlist folder, to find songs that were already downloaded."""
+    if LIBRARY:
+        return [p for c in playlist_csvs() if (p := playlist_dir(c)).is_dir()]
+    return [p for p in OUTPUT_BASE.iterdir()
+            if p.is_dir() and not p.name.startswith((".", "_")) and p.name != EXPORTS_DIR.name]
 
 # ---------------------------------------------------------------------------
 # HTTP session
@@ -575,7 +599,7 @@ def _record_miss(key):
 def process_playlist(csv_path):
     t0            = time.time()
     playlist_name = csv_path.stem
-    dest_dir      = OUTPUT_BASE / playlist_name
+    dest_dir      = playlist_dir(csv_path)
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     with open(csv_path, newline="", encoding="utf-8-sig") as f:
@@ -604,9 +628,8 @@ def process_playlist(csv_path):
 
         # Same track already downloaded for another playlist: copy it instead of re-downloading
         copied = False
-        for other in OUTPUT_BASE.iterdir():
-            if other.is_dir() and other != dest_dir and not other.name.startswith((".", "_")) \
-                    and other.name != EXPORTS_DIR.name:
+        for other in all_playlist_dirs():
+            if other != dest_dir:
                 src = find_downloaded_file(other, first_art, title)
                 if src and src.suffix.lower() in ALL_AUDIO:
                     shutil.copy2(src, dest_dir / src.name)
@@ -739,17 +762,10 @@ def main():
     authenticate()
     print(f"Connected to slskd at {SLSKD_URL}\n")
 
-    if len(sys.argv) > 1:
-        target    = sys.argv[1]
-        csv_files = [p for p in EXPORTS_DIR.glob("*.csv") if target.lower() in p.stem.lower()]
-        if not csv_files:
-            print(f"No playlist matching '{target}' in {EXPORTS_DIR}")
-            sys.exit(1)
-    else:
-        csv_files = sorted(EXPORTS_DIR.glob("*.csv"))
-
+    target    = sys.argv[1] if len(sys.argv) > 1 else ""
+    csv_files = playlist_csvs(target)
     if not csv_files:
-        print(f"No CSV files found in {EXPORTS_DIR}")
+        print(f"No playlist matching '{target}' in {LIBRARY or EXPORTS_DIR}")
         sys.exit(1)
 
     all_results = []

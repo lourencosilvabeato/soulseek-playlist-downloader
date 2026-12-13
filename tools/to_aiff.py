@@ -74,11 +74,11 @@ if __name__ == "__main__":
     need_ffmpeg()
     ok = bad = 0
     for c in playlists(sys.argv[1] if len(sys.argv) > 1 else ""):
-        folder = d.OUTPUT_BASE / c.stem
+        folder = d.playlist_dir(c)
         for f in sorted(folder.iterdir()):
             if f.suffix.lower() in (".flac", ".wav"):
                 try:
-                    convert(f, d.OUTPUT_BASE / ".originals_before_aiff" / c.stem)
+                    convert(f, folder.parent / ".originals_before_aiff" / c.stem)
                     ok += 1
                     print("ok ", c.stem, f.stem, flush=True)
                 except Exception as e:
