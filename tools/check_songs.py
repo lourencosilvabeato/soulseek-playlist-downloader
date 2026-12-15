@@ -55,7 +55,10 @@ def best_match(clip, song):
         corr += np.fft.irfft(np.fft.rfft(song[:, j], n) * np.conj(np.fft.rfft(clip[:, j], n)), n)[:len(corr)]
         total = np.r_[0, np.cumsum(song[:, j].astype("f8") ** 2)]
         energy += total[len(clip):] - total[:-len(clip)]
-    return float((corr / np.sqrt(energy * (clip.astype("f8") ** 2).sum() + 1e-9)).max())
+    score = corr / np.sqrt(energy * (clip.astype("f8") ** 2).sum() + 1e-9)
+    # Near-silent stretches give tiny energy, so dividing by it could push a wrong song above 1: skip them.
+    score[energy < 0.05 * np.median(energy)] = 0.0
+    return float(score.max())
 
 
 def preview(uri):
