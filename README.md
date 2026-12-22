@@ -124,7 +124,7 @@ Optional, in this order. Add part of a playlist name to do only that one.
 | `py tools\to_aiff.py` | Converts FLAC and WAV to AIFF with identical sound. Useful for rekordbox, which loses some details of WAV files, and older CDJs, which can't play FLAC. Originals are kept in `.originals_before_aiff\`, next to the playlist folders |
 | `py tools\fill_tags.py` | Lists songs with missing details or cover; add `--apply` to fill them in |
 
-**Next step for rekordbox users:** [djcues-techno](https://github.com/lourencosilvabeato/djcues-techno) sets hot cues and memory cues automatically.
+**Next step for rekordbox users:** [rekordbox-auto-cues](https://github.com/lourencosilvabeato/rekordbox-auto-cues) sets hot cues and memory cues automatically.
 
 ## Songs Soulseek does not have
 
@@ -160,4 +160,4 @@ Git ignores everything except the program itself. Your music, playlists, reports
 ## More
 
 - [How it works, and all settings](docs/how-it-works.md): how it picks a file, what every setting does, project structure
-- [djcues-techno](https://github.com/lourencosilvabeato/djcues-techno): the next step, sets cue points in rekordbox
+- [rekordbox-auto-cues](https://github.com/lourencosilvabeato/rekordbox-auto-cues): the next step, sets cue points in rekordbox
