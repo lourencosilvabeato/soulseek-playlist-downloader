@@ -14,7 +14,6 @@ Made for and tested on Windows. Only download music you have the right to downlo
 - **Windows** with **Python**, **Git** and **ffmpeg** (installed in step 1)
 - **slskd**, a free program that connects to Soulseek (step 3)
 - **A Spotify account**, to export your playlists
-- **Access to this repo.** It is private: ask the owner to invite your GitHub account, then accept the invitation
 
 ## How it fits together
 
@@ -44,7 +43,7 @@ cd soulseek-playlist-downloader
 py -m pip install -r requirements.txt
 ```
 
-Git may open a window to sign in to GitHub: use the account that was invited. To update later: `git pull`, then the last line again.
+If Git says `Repository not found`, the repo is private at the moment: ask the owner to invite your GitHub account, then sign in with it when Git asks. To update later: `git pull`, then the last line again.
 
 ### 3. Set up slskd
 
