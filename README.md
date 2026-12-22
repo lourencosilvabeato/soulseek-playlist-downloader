@@ -65,7 +65,13 @@ Git may open a window to sign in to GitHub: use the account that was invited. To
      password: your-soulseek-password
    ```
 
-4. Create those two folders, start slskd again, open <http://localhost:5030> and check that it says it is connected and logged in.
+4. Create those folders, plus one for your playlists, from the project folder in PowerShell:
+
+   ```powershell
+   mkdir .incomplete, .staging, Exports
+   ```
+
+5. Start slskd again, open <http://localhost:5030> and check that it says it is connected and logged in.
 
 Soulseek works because people share: add a folder of your own under `shares` in `slskd.yml`. Some users block people who share nothing.
 
@@ -81,7 +87,7 @@ Set `slskd_pass` to the **web** password from step 3 (not the Soulseek one). The
 ## Download a playlist
 
 1. **Export it from Spotify.** Go to [Exportify](https://exportify.net), sign in with Spotify and export the playlist as CSV.
-2. **Put the CSV in a folder called `Exports`** inside this project. The file name becomes the folder name: `Exports\my playlist.csv` → `my playlist\`.
+2. **Put the CSV in the `Exports` folder** inside this project. The file name becomes the folder name: `Exports\my playlist.csv` → `my playlist\`.
 3. **Start slskd** and wait until it is connected.
 4. **Run:**
 
@@ -92,6 +98,8 @@ Set `slskd_pass` to the **web** password from step 3 (not the Soulseek one). The
    Part of the name is enough. Without a name, it does every playlist in `Exports`.
 
 5. **Look at `my playlist\_report.txt`** to see what was found and what is missing.
+
+A big playlist can take hours. Keep the window open while it runs. You can stop with `Ctrl+C` and run it again later; it continues where it stopped. Added songs on Spotify? Export again, replace the CSV and run it again.
 
 ### Several genres (optional)
 
@@ -104,8 +112,6 @@ Music\
 ```
 
 Then `py download_playlists.py "House"` does every playlist in the House folder. `fetch_fallback.py` and the tools below accept a genre name too.
-
-A big playlist can take hours. You can stop with `Ctrl+C` and run it again later. Added songs on Spotify? Export again, replace the CSV and run it again.
 
 ## After downloading
 
@@ -150,8 +156,6 @@ Git ignores everything except the program itself. Your music, playlists, reports
 | Strange characters in the log | Set `$env:PYTHONIOENCODING="utf-8"` before running |
 | Leftover files in `.staging` / `.incomplete` | Leftovers from failed or late downloads. Safe to delete when the script isn't running (matching ones in `.staging` are reused on the next run) |
 | Wrong song saved | Delete the file from the playlist folder and re-run. If it keeps happening for one track, download it by hand in slskd |
-
-> Keep the window open while it runs. Closing it stops the downloads. Just re-run to continue where it stopped.
 
 ## More
 
