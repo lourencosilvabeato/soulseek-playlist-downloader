@@ -10,3 +10,5 @@
 !requirements.txt
 !tools/
 !tools/*.py
+!docs/
+!docs/*.md
