@@ -139,7 +139,8 @@ Git ignores everything except the program itself. Your music, playlists, reports
 | Problem | Fix |
 |---|---|
 | `No slskd password set` | Create `config.json` from `config.example.json` |
-| `Connection refused` / login error at start | slskd isn't running, or the user/password in `config.json` doesn't match slskd |
+| `slskd not ready (down)` right at the start | slskd isn't running. Start it; the script continues by itself |
+| `401` / login error at start | The user or password in `config.json` doesn't match the **web** login in `slskd.yml` |
 | `Python was not found` | Use `py` instead of `python` |
 | Lots of `NOT FOUND` | Normal for very new or obscure releases. Retry another day (different users are online), run `fetch_fallback.py`, or search by hand in slskd |
 | `RECENT-MISS` for a track you want retried now | Delete `.recent_misses.json` and re-run |
